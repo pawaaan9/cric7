@@ -458,9 +458,26 @@ function showNetStatus(M, session) {
 // The game's code (30 MB of WebAssembly) downloads and compiles while the launcher shows, so Play starts sooner;
 // run() hands the compiled module to the build (instantiateWasm), and its threads reuse it.
 let wasmModule = null;
+// Hosts that cap file size (Cloudflare Pages: 25 MiB) get the module in pieces, listed in build/recomp.wasm.parts
+// (web/make_site.sh writes it); without that list, the whole file.
+let wasmPartsList = null;
+function wasmParts() {
+  wasmPartsList ??= fetch('build/recomp.wasm.parts').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  return wasmPartsList;
+}
+async function fetchWasm() {
+  const m = await wasmParts();
+  if (!m) return fetch('build/recomp.wasm');
+  const parts = await Promise.all(m.parts.map((p) => fetch('build/' + p).then((r) => {
+    if (!r.ok) throw new Error('missing ' + p);
+    return r.blob();
+  })));
+  return new Response(new Blob(parts), { headers: { 'Content-Type': 'application/wasm' } });
+}
 function precompile() {
-  if (wasmModule || !WebAssembly.compileStreaming) return;
-  wasmModule = WebAssembly.compileStreaming(fetch('build/recomp.wasm'));
+  if (wasmModule) return;
+  wasmModule = fetchWasm().then((r) => (WebAssembly.compileStreaming
+    ? WebAssembly.compileStreaming(r) : r.arrayBuffer().then((b) => WebAssembly.compile(b))));
   wasmModule.catch(() => { wasmModule = null; });   // run() falls back to the build's own loading
 }
 
@@ -773,6 +790,8 @@ function fullscreenTip() {
 async function buildVersion() {
   // peers must run the same build and game files, or their simulations diverge
   const marker = await readMarker();
+  const parts = await wasmParts();
+  if (parts) return `${marker?.version || 'local'}:${parts.sha256}`;
   const wasm = await fetch('build/recomp.wasm', { method: 'HEAD' }).catch(() => null);
   // the ETag comes back weak (W/"...") when the response is compressed: compare only its value
   const etag = (wasm?.headers.get('ETag') || '').replace(/^W\//, '').replace(/"/g, '');

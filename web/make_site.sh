@@ -14,7 +14,13 @@ mkdir -p "$OUT/build"
 for f in index.html loader.js netplay.js audio-worklet.js inter-latin.woff2 inter-latin-ext.woff2 inter-LICENSE.txt; do
     cp "$R/web/$f" "$OUT/$f"
 done
-cp "$R/build_web/www/recomp.js" "$R/build_web/www/recomp.wasm" "$OUT/build/"
+cp "$R/build_web/www/recomp.js" "$OUT/build/"
+# the module goes up in 20 MB pieces (Cloudflare Pages caps files at 25 MiB); loader.js joins them
+rm -f "$OUT"/build/recomp.wasm "$OUT"/build/recomp.wasm.*
+split -b 20000000 -a 1 "$R/build_web/www/recomp.wasm" "$OUT/build/recomp.wasm."
+SUM=$(shasum -a 256 "$R/build_web/www/recomp.wasm" | cut -c1-64)
+PARTS=$(cd "$OUT/build" && ls recomp.wasm.? | sed 's/.*/"&"/' | paste -sd, -)
+echo "{\"sha256\":\"$SUM\",\"parts\":[$PARTS]}" > "$OUT/build/recomp.wasm.parts"
 cat > "$OUT/_headers" <<'H'
 /*
   Cross-Origin-Opener-Policy: same-origin
