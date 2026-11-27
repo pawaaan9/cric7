@@ -22,7 +22,9 @@ const params = new URLSearchParams(location.search);
 const TOUCH = document.documentElement.classList.contains('touch');   // on-screen controls (index.html decides)
 const OPFS_DIR = 'rcgame';
 const MARKER = '.installed.json';   // { version } once every file is copied
-const NETPLAY_BASE = new URL(params.get('netplay') || './', location.href).href.replace(/\/?$/, '/');
+// the room server: ?netplay=, else the one the site was built with (make_site.sh NETPLAY=), else this server
+const NETPLAY_BASE = new URL(params.get('netplay') || document.querySelector('meta[name="rc-netplay"]')?.content || './',
+  location.href).href.replace(/\/?$/, '/');
 const status = (t) => { $('status').textContent = t; };
 // the launcher's screens (index.html): loading, home, online, lobby
 const show = (view) => { for (const v of document.querySelectorAll('#panel .view')) v.classList.toggle('hidden', v.id !== 'view-' + view); };
@@ -787,15 +789,54 @@ function fullscreenTip() {
 
 // ------------------------------------------------------------------ online lobby
 
+// The game files a match depends on: the executable (by content) and what the game reads from Data/ and Audio/
+// (by name and size; names in any case, as Windows ignores it). The rest of an install folder (uninstallers,
+// readmes, Support/, .DS_Store, Thumbs.db) differs from one copy to the next without changing the game.
+async function gameFilesVersion() {
+  const hex = async (buf) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', buf))].slice(0, 6)
+    .map((b) => b.toString(16).padStart(2, '0')).join('');
+  try {
+    const exeName = (params.get('exe') || 'Cricket07.exe').toLowerCase();
+    const junk = (n) => n.startsWith('.') || /^(thumbs\.db|desktop\.ini)$/i.test(n);
+    let exe = null;
+    const sig = [];
+    const walk = async (dir, path) => {
+      for await (const [name, h] of dir.entries()) {
+        if (junk(name)) continue;
+        const p = path + name.toLowerCase();
+        if (h.kind === 'directory') { if (path || /^(data|audio)$/i.test(name)) await walk(h, p + '/'); }
+        else if (path) sig.push(`${p}:${(await h.getFile()).size}`);
+        else if (name.toLowerCase() === exeName) exe = await h.getFile();
+      }
+    };
+    await walk(await gameDir(false), '');
+    return { exe: exe ? await hex(await exe.arrayBuffer()) : 'none', data: await hex(new TextEncoder().encode(sig.sort().join('\n'))) };
+  } catch { return { exe: 'none', data: 'none' }; }
+}
+
+// "exe|data|build": peers must run the same build and game files, or their simulations diverge (the room only
+// starts a match when everyone's string is the same; the lobby says which part differs)
 async function buildVersion() {
-  // peers must run the same build and game files, or their simulations diverge
-  const marker = await readMarker();
+  const files = await gameFilesVersion();
   const parts = await wasmParts();
-  if (parts) return `${marker?.version || 'local'}:${parts.sha256}`;
-  const wasm = await fetch('build/recomp.wasm', { method: 'HEAD' }).catch(() => null);
-  // the ETag comes back weak (W/"...") when the response is compressed: compare only its value
-  const etag = (wasm?.headers.get('ETag') || '').replace(/^W\//, '').replace(/"/g, '');
-  return `${marker?.version || 'local'}:${etag || wasm?.headers.get('Content-Length') || '?'}`;
+  let build = parts?.sha256;
+  if (!build) {
+    const wasm = await fetch('build/recomp.wasm', { method: 'HEAD' }).catch(() => null);
+    // the ETag comes back weak (W/"...") when the response is compressed: compare only its value
+    const etag = (wasm?.headers.get('ETag') || '').replace(/^W\//, '').replace(/"/g, '');
+    build = etag || wasm?.headers.get('Content-Length') || '?';
+  }
+  return `${files.exe}|${files.data}|${build}`;
+}
+
+// Why two players' versions differ, in words (null when they match)
+function versionMismatch(mine, theirs) {
+  if (!mine || !theirs || mine === theirs) return null;
+  const [exeA, dataA, buildA] = mine.split('|'), [exeB, dataB, buildB] = theirs.split('|');
+  if (buildA !== buildB || dataB === undefined) return 'You and your friend have different versions of this page. Both of you: reload the page, then make a new room.';
+  if (exeA !== exeB) return 'Your Cricket07.exe files are different. Both players need the same Cricket07.exe (the one this site was built from).';
+  if (dataA !== dataB) return 'Your game data is different (the Data or Audio folders). Both players need the same Cricket 07 files.';
+  return 'Your games are different.';
 }
 
 function setupOnline() {
@@ -808,6 +849,7 @@ function setupOnline() {
   if (params.get('join')) $('np-code').value = params.get('join').toUpperCase();
   let client = null;
   let lastPlayers = [];
+  let differShown = '';   // the lobby's "your games differ" message, cleared once they match
 
   // create: the host's first connection, which places the room in `region` (the Worker's location hint)
   async function enter(code, create) {
@@ -864,8 +906,12 @@ function setupOnline() {
           $('np-players').appendChild(li);
         }
         $('np-hostctl').classList.toggle('hidden', !l.host);
-        $('np-start').disabled = l.players.length !== 2;
+        const differ = l.players.map((p) => versionMismatch(mine?.version, p.version)).find(Boolean);
+        $('np-start').disabled = l.players.length !== 2 || !!differ;
         if (l.players.length > 2) msg('This is a 1v1 game: only two players can be in the room.');
+        else if (differ) msg(differ);
+        else if (differShown && $('np-lobbymsg').textContent === differShown) msg('');
+        differShown = differ || '';
         lastPlayers = l.players;
         const auto = RcNetplay.autoDelay(l.players);
         $('np-delay').options[0].textContent = `Auto (${auto} frames, ${Math.round(auto * 1000 / 60)} ms)`;

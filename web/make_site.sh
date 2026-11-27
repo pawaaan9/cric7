@@ -14,6 +14,11 @@ mkdir -p "$OUT/build"
 for f in index.html loader.js netplay.js audio-worklet.js inter-latin.woff2 inter-latin-ext.woff2 inter-LICENSE.txt; do
     cp "$R/web/$f" "$OUT/$f"
 done
+# NETPLAY=<room server URL>: the page uses that room server without ?netplay= in the link
+if [ -n "$NETPLAY" ]; then
+    perl -0pi -e 's|<meta charset="utf-8">|<meta charset="utf-8">\n<meta name="rc-netplay" content="'"$NETPLAY"'">|' "$OUT/index.html"
+    grep -q 'name="rc-netplay"' "$OUT/index.html" || { echo "make_site: could not add the netplay meta tag" >&2; exit 1; }
+fi
 cp "$R/build_web/www/recomp.js" "$OUT/build/"
 # the module goes up in 20 MB pieces (Cloudflare Pages caps files at 25 MiB); loader.js joins them
 rm -f "$OUT"/build/recomp.wasm "$OUT"/build/recomp.wasm.*
